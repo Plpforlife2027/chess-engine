@@ -9,7 +9,9 @@
 #include "perft.hpp"
 #include "play.hpp"
 #include "search.hpp"
+#include "uci.hpp"
 
+// chess-cli                      speaks UCI, for chess programs (also: chess-cli uci)
 // chess-cli play [white|black] [SECONDS]    play against it; SECONDS is its time per move
 // chess-cli best SECONDS [FEN]   the best move it finds in that time
 // chess-cli moves [FEN]          shows the board and every legal move
@@ -18,7 +20,8 @@
 namespace {
 
 constexpr const char* Usage =
-    "Usage: chess-cli play [white|black] [SECONDS]\n"
+    "Usage: chess-cli [uci]\n"
+    "       chess-cli play [white|black] [SECONDS]\n"
     "       chess-cli best SECONDS [FEN]\n"
     "       chess-cli moves [FEN]\n"
     "       chess-cli perft DEPTH [FEN]\n";
@@ -95,6 +98,10 @@ int runPerft(const chess::Position& position, int depth) {
 int main(int argc, char** argv) {
     const std::vector<std::string> args(argv + 1, argv + argc);
     try {
+        if (args.empty() || (args.size() == 1 && args[0] == "uci")) {
+            chess::runUci(std::cin, std::cout);
+            return 0;
+        }
         if (!args.empty() && args[0] == "moves")
             return showMoves(readPosition(args, 1));
         if (args.size() >= 2 && args[0] == "perft") {

@@ -19,7 +19,7 @@ public readonly struct Level
     public static readonly Level[] All =
     {
         new Level("Easy", 1, 1000),
-        new Level("Medium", 4, 1000),
+        new Level("Medium", 5, 1000),
         new Level("Hard", 64, 3000),
     };
 }

@@ -23,6 +23,9 @@ struct SearchLimits {
     /// Off means trying everything: nothing is skipped or remembered. Only the
     /// tests do that, to prove that the shortcuts never change the answer.
     bool shortcuts = true;
+    /// Off means never guessing that a move isn't worth a deep look. Guesses
+    /// let it look much deeper, but unlike the shortcuts they can be wrong.
+    bool guesses = true;
     /// Another thread can set this to end the search early, as if time ran out.
     const std::atomic<bool>* stop = nullptr;
 };

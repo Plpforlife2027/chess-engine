@@ -7,8 +7,8 @@ Unity to play against it.
 
 ![The game in Unity: a chessboard in the middle of a game, and a panel showing what the AI is thinking](docs/game.png)
 
-> **Status:** part 4 of 5. The AI and the game are playable. Next are matches
-> against other engines, to measure how strong it is.
+**Strength: about 2040** on the scale of the CCRL Blitz computer rating list,
+measured in 300 games against five rated engines ([how](#how-strong-is-it)).
 
 ## How it thinks
 
@@ -34,6 +34,12 @@ and how good their squares are, using the well-known
 [Simplified Evaluation](https://www.chessprogramming.org/Simplified_Evaluation_Function)
 tables. The king hides early on and comes out as pieces leave the board.
 Against a lone king, it also gets points for driving that king to the edge.
+
+**It guesses what isn't worth a deep look.** If it could skip its turn and still
+be doing well, the position is good enough (*null move pruning*). Moves far down
+the list get a shallower look first, and a full one only if they surprise (*late
+move reductions*). Unlike the shortcuts above, these can be wrong, so they had to
+[earn their place](#how-strong-is-it).
 
 ## How the rules work
 
@@ -78,8 +84,8 @@ the captures and the key of all 28,738 positions.
 
 ## How I know the AI works
 
-- **Shortcuts never change the answer.** The tests search five positions twice,
-  with and without them. The move, score and expected line are identical, with
+- **Shortcuts never change the answer.** With guessing off, the tests search five
+  positions twice, with and without the shortcuts. The move, score and expected line are identical, with
   up to 457 times fewer positions.
 - **Being faster didn't either.** I compared it with part 2's engine on 1,042
   positions: 600 random ones at depth 4, 180 at depth 5, and 262 endgames at
@@ -88,6 +94,10 @@ the captures and the key of all 28,738 positions.
   or repetition. Leaving out the stalemate check alone makes it nearly twice as
   fast, and the next depth sees both anyway. With the checks put back, every
   score matches.
+- **Guesses don't miss the obvious.** A chess puzzle by Paul Morphy showed that
+  trusting "I could even skip my turn" is wrong with a single piece left, because
+  there, having to move can be what loses. It never found the mate, however deep
+  it looked. Now it only guesses that with two pieces or more.
 - **Checkmate puzzles** in 1, 2 and 3 moves. A separate brute-force solver,
   which shares no search code with the AI, confirms each answer and that no
   faster mate exists.
@@ -100,7 +110,43 @@ the captures and the key of all 28,738 positions.
   one at a time. Four got past the tests at first, so I added tests that catch
   them. One made it announce mate in 2 when it takes 3.
 
-How strong it is against other engines isn't measured yet; that's part 5.
+## How strong is it?
+
+It speaks [UCI](https://www.chessprogramming.org/UCI) ([`uci.cpp`](src/uci.cpp)),
+the protocol chess programs use to play each other. So I had it play 60 games
+against each of five engines with a published CCRL Blitz rating: 30 balanced random
+openings, each played with both colors, 8 seconds per side plus 0.08 per move.
+
+| Opponent | Rating | Won | Drew | Lost | Score |
+|---|---|---|---|---|---|
+| MinimalChess 0.4.1 | 1816 | 33 | 12 | 15 | 65% |
+| Blunder 5.0.0 | 2080 | 28 | 12 | 20 | 57% |
+| MinimalChess 0.5 | 2217 | 17 | 4 | 39 | 32% |
+| Blunder 7.2.0 | 2425 | 4 | 5 | 51 | 11% |
+| MinimalChess 0.6 | 2443 | 1 | 5 | 54 | 6% |
+
+[`rate.mjs`](matches/rate.mjs) finds the rating that best explains those results:
+
+| Version | Rating | 95% range | Typical depth |
+|---|---|---|---|
+| Exact search only | 1902 | 1790 to 1988 | 7 |
+| **+ the two guesses** | **2044** | **1978 to 2099** | **10** |
+
+The new version also beat the old one directly: 61 wins, 29 draws and 30 losses
+in 120 faster games.
+
+What this does and doesn't say:
+
+- It's a rating among chess programs. Ratings of human players, such as FIDE or
+  chess.com, use other scales.
+- The list's own games are longer (2 minutes plus 1 second per move), and an
+  engine can do relatively better or worse at other speeds.
+- MinimalChess writes promotions in a way the match program rejects (`a7a8Q`), which
+  would have been free wins. A small translator fixed that before these games.
+
+The matches were run with [fastchess](https://github.com/Disservin/fastchess), and the
+opponents are [MinimalChess](https://github.com/lithander/MinimalChessEngine) and
+[Blunder](https://github.com/deanmchris/blunder).
 
 ## Speed
 
@@ -135,7 +181,10 @@ to allow is tried early in similar positions (*killer moves* and *history*).
 others it only asks "is this better?", and finds out by how much only if the
 answer is yes (*principal variation search*).
 
-At 8 deep, the table saves 72% of the positions and the better order 45%.
+Part 5's guesses then took 10 deep from the start of the game from 3.6 s to 0.11 s,
+though those 10 are no longer a full look at everything.
+
+Without them, at 8 deep, the table saves 72% of the positions and the better order 45%.
 
 ## The game
 
@@ -176,6 +225,7 @@ ctest --test-dir build
 ```
 
 ```
+build/chess-cli                       # speaks UCI, for chess programs
 build/chess-cli play                  # you are White, it thinks 3 s per move
 build/chess-cli play black 10         # you are Black, it thinks 10 s
 build/chess-cli best 5                # the best move it finds in 5 s
@@ -195,4 +245,4 @@ usual one-line notation.
 - [x] Part 2: the AI: looking ahead and judging positions
 - [x] Part 3: making it fast, with before and after measurements
 - [x] Part 4: play against it in 3D, in Unity
-- [ ] Part 5: matches against other engines to measure its strength
+- [x] Part 5: matches against other engines to measure its strength

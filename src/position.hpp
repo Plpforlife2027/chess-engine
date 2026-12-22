@@ -52,6 +52,10 @@ public:
     /// nothing is checked here, because the search will do this millions of times.
     Position after(Move move) const;
 
+    /// The position if the side to move could skip its turn. Chess doesn't allow
+    /// it, but the search learns from it. The side to move can't be in check.
+    Position afterPassing() const;
+
     /// The same position as far as repetition goes: same pieces, turn, castling and en passant.
     bool samePlacement(const Position& other) const { return key() == other.key(); }
 

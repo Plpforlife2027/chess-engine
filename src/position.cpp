@@ -136,6 +136,14 @@ Position Position::after(Move move) const {
     return next;
 }
 
+Position Position::afterPassing() const {
+    Position next = *this;
+    next.enPassant_ = NoSquare;
+    next.halfmoves_ = 0;  // Nothing before this can be repeated in a real game.
+    next.side_ = ~side_;
+    return next;
+}
+
 Position Position::fromFen(std::string_view fen) {
     const auto words = splitWords(fen);
     if (words.size() != 4 && words.size() != 6)

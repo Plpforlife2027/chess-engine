@@ -1,6 +1,7 @@
 #include "search.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 #include <optional>
 #include <utility>
@@ -57,7 +58,8 @@ private:
     /// Alpha is what we can already force elsewhere, beta what the opponent
     /// can. Once a move scores beta or more, the opponent will never let us
     /// get here, so the other moves don't matter.
-    int negamax(const Position& position, int depth, int ply, int alpha, int beta, std::vector<Move>& line) {
+    int negamax(const Position& position, int depth, int ply, int alpha, int beta, std::vector<Move>& line,
+                bool mayPass = true) {
         line.clear();
         if (ply > 0 && (isRepetition(position) || insufficientMaterial(position)))
             return 0;
@@ -86,6 +88,11 @@ private:
             }
         }
 
+        const bool guessing = limits_.shortcuts && limits_.guesses;
+        const bool inCheck = guessing && position.inCheck();
+        if (guessing && mayPass && yesOrNo && !inCheck && passingIsEnough(position, depth, ply, beta))
+            return beta;
+
         const int alphaBefore = alpha;
         int best = -Infinite;
         Move bestMove;
@@ -100,8 +107,13 @@ private:
             // whether they're better, which is quicker to answer, and find out
             // by how much only if they are ("principal variation search").
             const bool askFirst = limits_.shortcuts && i > 0;
-            if (askFirst)
-                score = -negamax(next, depth - 1, ply + 1, -alpha - 1, -alpha, reply);
+            if (askFirst) {
+                // Moves far down the list rarely turn out best, so look less far.
+                const int less = guessing && !inCheck ? lookLess(position, move, next, depth, i) : 0;
+                score = -negamax(next, depth - 1 - less, ply + 1, -alpha - 1, -alpha, reply);
+                if (less > 0 && score > alpha)  // A surprise: now look properly.
+                    score = -negamax(next, depth - 1, ply + 1, -alpha - 1, -alpha, reply);
+            }
             if (!askFirst || (score > alpha && score < beta))
                 score = -negamax(next, depth - 1, ply + 1, -beta, limits_.shortcuts ? -alpha : Infinite, reply);
             keys_.pop_back();
@@ -127,6 +139,32 @@ private:
             table_.store({position.key(), toTable(best, ply), bestMove, static_cast<std::int8_t>(depth), bound});
         }
         return best;
+    }
+
+    /// If we're doing so well that we could even skip our turn, this position is
+    /// good enough and the opponent will avoid it ("null move pruning"). With
+    /// few pieces left that's wrong too often: there, having to move can be
+    /// exactly what loses ("zugzwang"). So it takes two besides king and pawns.
+    bool passingIsEnough(const Position& position, int depth, int ply, int beta) {
+        const Color us = position.sideToMove();
+        const Bitboard pieces = position.pieces(us) & ~position.pieces(us, Pawn) & ~position.pieces(us, King);
+        if (depth < 3 || std::popcount(pieces) < 2 || mateIn(beta) != 0 || evaluate(position) < beta)
+            return false;
+        const Position next = position.afterPassing();
+        std::vector<Move> reply;
+        keys_.push_back(next.key());
+        const int score = -negamax(next, std::max(depth - 3 - depth / 4, 0), ply + 1, -beta, -beta + 1, reply, false);
+        keys_.pop_back();
+        return score >= beta;
+    }
+
+    /// How many half-moves less to look ahead after the move in place `index`
+    /// of the order ("late move reductions"). Captures, promotions, checks and
+    /// moves that worked before always get the full depth.
+    int lookLess(const Position& position, Move move, const Position& next, int depth, std::size_t index) const {
+        if (depth < 3 || index < 4 || !isQuiet(position, move) || next.inCheck())
+            return 0;
+        return depth >= 6 && index >= 12 ? 2 : 1;
     }
 
     /// Judging a position in the middle of a trade is misleading: "I won a

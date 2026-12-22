@@ -1,6 +1,7 @@
 // chess-tests rules    the special rules, one by one
 // chess-tests perft    counts moves in six positions, against published numbers
 // chess-tests search   the AI: puzzles, shortcuts, draws, time limit
+// chess-tests uci      talking to other chess programs
 // chess-tests games    the AI plays whole games
 // chess-tests deep     the same, one or two moves deeper (about 1.5 billion)
 
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <iostream>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -19,6 +21,7 @@
 #include "movegen.hpp"
 #include "perft.hpp"
 #include "search.hpp"
+#include "uci.hpp"
 
 using namespace chess;
 
@@ -219,10 +222,11 @@ void testPerft(bool deep) {
     }
 }
 
-SearchResult searchDepth(const Position& p, int depth, bool shortcuts = true) {
+SearchResult searchDepth(const Position& p, int depth, bool shortcuts = true, bool guesses = false) {
     SearchLimits limits;
     limits.depth = depth;
     limits.shortcuts = shortcuts;
+    limits.guesses = guesses;
     return search({p}, limits);
 }
 
@@ -302,6 +306,40 @@ void testShortcuts() {
         }
         std::cout << "depth " << deepest << ": " << with << " positions instead of " << without << " (" << without / with << "x fewer)\n";
     }
+}
+
+/// Guesses may change the answer, so these are about not missing anything big.
+void testGuesses() {
+    const auto start = Position::fromFen(StartFen);
+    const auto passed = start.afterPassing();
+    check(passed.sideToMove() == Black && passed.pieces(White) == start.pieces(White), "passing only changes whose turn it is");
+    check(passed.key() == Position::fromFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1").key(), "passing changes the key");
+    check(Position::fromFen("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1").afterPassing().enPassant() == NoSquare,
+          "en passant is gone after passing");
+
+    // Mates, looking a little deeper than they need.
+    for (const auto& [fen, mate] : std::vector<std::pair<std::string_view, int>>{
+             {"kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", 2},
+             {"r2qkb1r/pp2nppp/3p4/2pNN1B1/2BnP3/3P4/PPP2PPP/R2bK2R w KQkq - 1 1", 2},
+             {"r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", 3},
+         })
+        check(mateIn(searchDepth(Position::fromFen(fen), 2 * mate + 2, true, true).score) == mate,
+              "guessing missed a mate: " + std::string(fen));
+
+    // Whoever has to move here loses a pawn. Believing that passing is fine
+    // would get the score wrong.
+    for (const std::string_view fen : {"8/8/8/3Kp3/4P3/5k2/8/8 b - - 0 1", "8/8/8/3Kp3/4Pk2/8/8/8 w - - 0 1"})
+        for (int depth = 1; depth <= 13; depth++) {
+            const auto p = Position::fromFen(fen);
+            check(searchDepth(p, depth, true, true).score == searchDepth(p, depth).score,
+                  "having to move hurts, but it missed that at depth " + std::to_string(depth) + " in " + std::string(fen));
+        }
+
+    // Looking just as deep must take far fewer positions, or it isn't worth the risk.
+    const auto p = Position::fromFen(Published[1].fen);
+    const auto with = searchDepth(p, 7, true, true).positions, without = searchDepth(p, 7).positions;
+    std::cout << "depth 7: " << with << " positions with guesses, " << without << " without\n";
+    check(with * 2 < without, "guesses should save more than half the positions");
 }
 
 /// Scores at depth 5 from part 2's engine, which had no table and tried every
@@ -398,6 +436,48 @@ void testTimeLimit() {
     }
 }
 
+std::string talk(const std::string& input) {
+    std::istringstream in(input);
+    std::ostringstream out;
+    runUci(in, out);
+    return out.str();
+}
+
+void testUci() {
+    const auto has = [](const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; };
+
+    const auto hello = talk("uci\nisready\nquit\n");
+    check(has(hello, "id name ") && has(hello, "uciok\n") && has(hello, "readyok\n"), "should introduce itself: " + hello);
+
+    check(has(talk("position fen 6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1\ngo depth 3\n"), "score mate 1 "), "should see mate in 1");
+    check(has(talk("position startpos moves f2f3 e7e5 g2g4\ngo depth 2\n"), "bestmove d8h4\n"), "should follow the moves");
+    check(has(talk("position fen 6k1/5ppp/8/8/8/8/8/R3K3 b - - 0 1 moves h7h6\ngo depth 3\n"), "bestmove a1a8\n") == false,
+          "h6 gives the king room, so a1a8 isn't mate any more");
+    check(has(talk("position fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1\ngo depth 3\n"), "bestmove 0000\n"), "no move in a stalemate");
+
+    const auto illegal = talk("position startpos moves e2e4\nposition startpos moves e2e5\ngo depth 1\n");
+    check(has(illegal, "illegal move e2e5") && has(illegal, "bestmove "), "an illegal move is reported, not a crash");
+    check(has(talk("position fen nonsense\nblah\n\ngo\nisready\n"), "readyok"), "nonsense is survived");
+    check(has(talk("setoption name Hash value 1\nposition startpos\ngo depth 4\n"), "bestmove "), "Hash can be set");
+
+    const auto stopped = talk("position startpos\ngo infinite\nisready\nstop\ngo movetime 30\n");
+    check(has(stopped, "readyok"), "answers while it thinks");
+    check(stopped.find("bestmove") != stopped.rfind("bestmove"), "one move after stop, one after movetime");
+}
+
+void testThinkingTime() {
+    check(thinkingTime(60000, 0, 0) > 1500 && thinkingTime(60000, 0, 0) < 2500, "about a thirtieth of the clock");
+    check(thinkingTime(60000, 1000, 0) > thinkingTime(60000, 0, 0), "an increment allows more");
+    check(thinkingTime(10000, 0, 1) > 9000, "the last move before a refill may use nearly all of it");
+    for (int remaining : {0, 1, 40, 60, 100, 1000, 60000})
+        for (int increment : {0, 100, 10000})
+            for (int movesToGo : {0, 1, 2, 40}) {
+                const int time = thinkingTime(remaining, increment, movesToGo);
+                check(time >= 1 && (time < remaining || remaining <= 51),
+                      "would run out of time: " + std::to_string(time) + " of " + std::to_string(remaining));
+            }
+}
+
 /// The AI against someone who plays any legal move, which it must always beat.
 void testAgainstRandom() {
     std::mt19937 random(2026);
@@ -424,7 +504,8 @@ void testAgainstRandom() {
 }
 
 /// Winning endgames, played out against itself: it must finish the job, not wander.
-void testEndgames() {
+/// With guesses it needs to look one deeper, which is still less work.
+void testEndgames(int depth, bool guesses) {
     for (std::string_view fen : {"4k3/8/8/8/8/8/8/Q3K3 w - - 0 1", "8/8/3k4/8/8/8/8/R3K3 w - - 0 1",
                                  "r3k3/8/8/3K4/8/8/8/8 b - - 0 1", "4k3/8/8/8/8/8/4P3/4K2R w K - 0 1",
                                  "8/8/3k4/8/8/8/8/2B1KB2 w - - 0 1", "8/8/8/3k4/8/8/8/K1B2B2 w - - 0 1",
@@ -433,7 +514,8 @@ void testEndgames() {
         const Color winner = game.position().sideToMove();
         while (game.state() == GameState::Playing) {
             SearchLimits limits;
-            limits.depth = 5;
+            limits.depth = depth;
+            limits.guesses = guesses;
             game.play(search(game.history(), limits).best);
         }
         check(game.state() == GameState::Checkmate && game.position().sideToMove() != winner,
@@ -459,17 +541,22 @@ int main(int argc, char** argv) {
         testEvaluation();
         testPuzzles();
         testShortcuts();
+        testGuesses();
         testTable();
         testScoresBefore();
         testDraws();
         testTimeLimit();
+    } else if (which == "uci") {
+        testUci();
+        testThinkingTime();
     } else if (which == "games") {
         testAgainstRandom();
-        testEndgames();
+        testEndgames(5, false);
+        testEndgames(6, true);
     } else if (which == "perft" || which == "deep") {
         testPerft(which == "deep");
     } else {
-        std::cerr << "Usage: chess-tests rules|perft|search|games|deep\n";
+        std::cerr << "Usage: chess-tests rules|perft|search|uci|games|deep\n";
         return 2;
     }
     std::cout << (failures == 0 ? "All good.\n" : std::to_string(failures) + " failed.\n");
