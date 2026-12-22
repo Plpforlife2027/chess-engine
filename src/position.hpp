@@ -48,6 +48,12 @@ public:
     /// nothing is checked here, because the search will do this millions of times.
     Position after(Move move) const;
 
+    /// The same position as far as repetition goes: same pieces, turn, castling and en passant.
+    bool samePlacement(const Position& other) const {
+        return byPiece_ == other.byPiece_ && side_ == other.side_ && castling_ == other.castling_ &&
+               enPassant_ == other.enPassant_;
+    }
+
     /// A picture of the board, for the terminal.
     std::string toString() const;
 

@@ -7,19 +7,58 @@
 
 #include "movegen.hpp"
 #include "perft.hpp"
+#include "play.hpp"
+#include "search.hpp"
 
+// chess-cli play [white|black] [SECONDS]    play against it; SECONDS is its time per move
+// chess-cli best SECONDS [FEN]   the best move it finds in that time
 // chess-cli moves [FEN]          shows the board and every legal move
 // chess-cli perft DEPTH [FEN]    counts the ways the next moves can go, per first move
 
 namespace {
 
-constexpr const char* Usage = "Usage: chess-cli moves [FEN] | chess-cli perft DEPTH [FEN]\n";
+constexpr const char* Usage = 
+    "Usage: chess-cli play [white|black] [SECONDS]\n"
+    "       chess-cli best SECONDS [FEN]\n"
+    "       chess-cli moves [FEN]\n"
+    "       chess-cli perft DEPTH [FEN]\n";
 
 chess::Position readPosition(const std::vector<std::string>& args, std::size_t first) {
     std::string fen;  // Its parts may arrive as separate arguments.
     for (std::size_t i = first; i < args.size(); i++)
         fen += args[i] + ' ';
     return chess::Position::fromFen(fen.empty() ? chess::StartFen : std::string_view(fen));
+}
+
+/// A whole number from smallest to largest, or -1.
+int readNumber(const std::string& text, int smallest, int largest) {
+    int value = 0;
+    auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size() && value >= smallest && value <= largest ? value : -1;
+}
+
+int showBest(const chess::Position& position, int seconds) {
+    if (chess::legalMoves(position).empty()) {
+        std::cout << (position.inCheck() ? "Checkmate" : "Stalemate") << ": there is no move to find.\n";
+        return 0;
+    }
+    chess::SearchLimits limits;
+    limits.time = std::chrono::seconds(seconds);
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = chess::search({position}, limits, [&](const chess::SearchResult& r) {
+        const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        std::cout << "depth " << r.depth << "  score ";
+        if (const int mate = chess::mateIn(r.score); mate != 0)
+            std::cout << (mate > 0 ? "mate in " : "mated in ") << (mate > 0 ? mate : -mate);
+        else
+            std::cout << r.score;
+        std::cout << "  positions " << r.positions << "  " << elapsed.count() << " s ";
+        for (chess::Move move : r.line)
+            std::cout << ' ' << move.toString();
+        std::cout << std::endl;
+    });
+    std::cout << "Best move: " << result.best.toString() << '\n';
+    return 0;
 }
 
 int showMoves(const chess::Position& position) {
@@ -58,10 +97,20 @@ int main(int argc, char** argv) {
         if (!args.empty() && args[0] == "moves")
             return showMoves(readPosition(args, 1));
         if (args.size() >= 2 && args[0] == "perft") {
-            int depth = 0;
-            auto [end, error] = std::from_chars(args[1].data(), args[1].data() + args[1].size(), depth);
-            if (error == std::errc{} && end == args[1].data() + args[1].size() && depth >= 1 && depth <= 12)
+            if (const int depth = readNumber(args[1], 1, 12); depth > 0)
                 return runPerft(readPosition(args, 2), depth);
+        }
+        if (args.size() >= 2 && args[0] == "best") {
+            if (const int seconds = readNumber(args[1], 1, 3600); seconds > 0)
+                return showBest(readPosition(args, 2), seconds);
+        }
+        if (!args.empty() && args.size() <= 3 && args[0] == "play") {
+            const std::string side = args.size() > 1 ? args[1] : "white";
+            const int seconds = args.size() > 2 ? readNumber(args[2], 1, 3600) : 3;
+            if ((side == "white" || side == "black") && seconds > 0) {
+                chess::playInTerminal(side == "white" ? chess::White : chess::Black, std::chrono::seconds(seconds));
+                return 0;
+            }
         }
     } catch (const std::invalid_argument& e) {
         std::cerr << e.what() << '\n';

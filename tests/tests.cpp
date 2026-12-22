@@ -1,17 +1,23 @@
 // chess-tests rules    the special rules, one by one
 // chess-tests perft    counts moves in six positions, against published numbers
+// chess-tests search   the AI: puzzles, pruning, draws, time limit
+// chess-tests games    the AI plays whole games
 // chess-tests deep     the same, one or two moves deeper (about 1.5 billion)
 
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "evaluate.hpp"
+#include "game.hpp"
 #include "movegen.hpp"
 #include "perft.hpp"
+#include "search.hpp"
 
 using namespace chess;
 
@@ -165,6 +171,175 @@ void testPerft(bool deep) {
     }
 }
 
+SearchResult searchDepth(const Position& p, int depth, bool pruning = true) {
+    SearchLimits limits;
+    limits.depth = depth;
+    limits.pruning = pruning;
+    return search({p}, limits);
+}
+
+/// Whether the side to move can force checkmate within that many moves. Tries
+/// everything, and shares no code with the AI, so it can check its answers.
+bool canForceMate(const Position& p, int moves) {
+    for (Move move : legalMoves(p)) {
+        const Position next = p.after(move);
+        const auto replies = legalMoves(next);
+        if (replies.empty() && next.inCheck())
+            return true;
+        if (moves > 1 && !replies.empty() &&
+            std::all_of(replies.begin(), replies.end(), [&](Move r) { return canForceMate(next.after(r), moves - 1); }))
+            return true;
+    }
+    return false;
+}
+
+void testPuzzles() {
+    struct Puzzle {
+        std::string_view fen, best;
+        int mate;
+    };
+    for (const auto& puzzle : std::vector<Puzzle>{
+             {"6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", "a1a8", 1},
+             {"r3k3/8/8/8/8/8/5PPP/6K1 b - - 0 1", "a8a1", 1},
+             {"kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", "a1a6", 2},  // Paul Morphy's, with a rook sacrifice.
+             {"r2qkb1r/pp2nppp/3p4/2pNN1B1/2BnP3/3P4/PPP2PPP/R2bK2R w KQkq - 1 1", "d5f6", 2},
+             {"r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", "f6a6", 3},
+         }) {
+        const auto p = Position::fromFen(puzzle.fen);
+        const std::string name(puzzle.fen);
+        check(canForceMate(p, puzzle.mate), name + " should have a mate in " + std::to_string(puzzle.mate));
+        check(puzzle.mate == 1 || !canForceMate(p, puzzle.mate - 1), name + " shouldn't have a faster mate");
+        const auto result = searchDepth(p, 2 * puzzle.mate);
+        check(result.best.toString() == puzzle.best, name + ": played " + result.best.toString());
+        check(mateIn(result.score) == puzzle.mate, name + ": saw mate in " + std::to_string(mateIn(result.score)));
+    }
+
+    // The other side of the board: it knows when it's lost.
+    const auto lost = Position::fromFen("r5rk/5p1p/R7/4B3/8/8/7P/7K b - - 1 1");
+    check(mateIn(searchDepth(lost, 6).score) == -2, "should see it's being mated in 2");
+
+    const auto free = Position::fromFen("4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1");
+    check(searchDepth(free, 1).best.toString() == "e4d5", "should take a queen that's free");
+    // The pawn is protected. Judged right after the capture, it would look like a free pawn.
+    const auto bait = Position::fromFen("4k3/2p5/3p4/8/8/8/8/3QK3 w - - 0 1");
+    check(searchDepth(bait, 1).best.toString() != "d1d6", "shouldn't trade its queen for a protected pawn");
+    const auto promote = searchDepth(Position::fromFen("8/4P1k1/8/8/8/8/8/4K3 w - - 0 1"), 2);
+    check(promote.best.toString() == "e7e8q", "should promote to a queen");
+}
+
+/// Skipping lines must be free: same move, score and line as trying everything.
+void testPruning() {
+    struct Case { std::string_view fen; int depth; };
+    for (const auto& [fen, deepest] : std::vector<Case>{
+             {StartFen, 2},  // Deeper, or in busier positions, trying everything takes forever.
+             {"8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 4},
+             {"4k3/pp3ppp/2n5/3p4/3P4/2N2N2/PP3PPP/4K3 b - - 0 1", 3},
+             {"r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", 3},
+             {"8/P5k1/8/8/8/8/1p4K1/8 w - - 0 1", 4},
+         }) {
+        const auto p = Position::fromFen(fen);
+        std::uint64_t with = 0, without = 0;
+        for (int depth = 1; depth <= deepest; depth++) {
+            const auto fast = searchDepth(p, depth), full = searchDepth(p, depth, false);
+            check(fast.score == full.score && fast.line == full.line,
+                  "pruning changed the answer at depth " + std::to_string(depth) + " in " + p.toFen() + ": " +
+                      fast.best.toString() + " " + std::to_string(fast.score) + ", not " + full.best.toString() + " " +
+                      std::to_string(full.score));
+            with = fast.positions;
+            without = full.positions;
+        }
+        std::cout << "depth " << deepest << ": " << with << " positions instead of " << without << " (" << without / with << "x fewer)\n";
+    }
+}
+
+void testEvaluation() {
+    check(evaluate(Position::fromFen(StartFen)) == 0, "the start is equal");
+    // The same position with the colors swapped must get the same score.
+    const auto white = Position::fromFen("r1bqk2r/ppp2ppp/2n5/3p4/3P4/5N2/PPP2PPP/R1BQ1RK1 w kq - 0 1");
+    const auto black = Position::fromFen("r1bq1rk1/ppp2ppp/5n2/3p4/3P4/2N5/PPP2PPP/R1BQK2R b KQ - 0 1");
+    check(evaluate(white) == evaluate(black), "both colors should be judged alike");
+    check(evaluate(Position::fromFen("4k3/8/8/8/8/8/8/Q3K3 w - - 0 1")) > 800, "a queen up is good");
+    check(evaluate(Position::fromFen("4k3/8/8/8/8/8/8/Q3K3 b - - 0 1")) < -800, "a queen down is bad");
+}
+
+void testDraws() {
+    Game game;
+    for (std::string_view move : {"g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1"})
+        game.play(*game.findMove(move));
+    check(game.state() == GameState::Playing, "the position has only come up twice so far");
+    game.play(*game.findMove("f6g8"));
+    check(game.state() == GameState::Repetition, "three times is a draw");
+    check(game.undo() && game.state() == GameState::Playing, "undo takes the draw back");
+
+    const auto stateOf = [](std::string_view fen) { return Game(Position::fromFen(fen)).state(); };
+    check(stateOf("4k3/8/8/8/8/8/8/R3K3 w - - 100 90") == GameState::FiftyMoves, "50 moves each is a draw");
+    check(stateOf("R3k3/8/4K3/8/8/8/8/8 b - - 100 90") == GameState::Checkmate, "checkmate on the last move still wins");
+    check(stateOf("4k3/8/8/8/8/8/8/2B1K3 w - - 0 1") == GameState::InsufficientMaterial, "a bishop can't win alone");
+    check(stateOf("4k3/7p/8/8/8/8/8/4K3 w - - 0 1") == GameState::Playing, "a pawn can become a queen");
+    check(stateOf("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1") == GameState::Stalemate, "stalemate");
+
+    // Well behind, White saves the game by giving check forever: e8, h5, e8...
+    const auto perpetual = Position::fromFen("6k1/6p1/8/7Q/8/8/rq3PPP/6K1 w - - 0 1");
+    check(evaluate(perpetual) < -200, "White is well behind");
+    check(searchDepth(perpetual, 4).score == 0, "White should find the draw by repetition");
+}
+
+void testTimeLimit() {
+    for (int limit : {50, 300}) {
+        SearchLimits limits;
+        limits.time = std::chrono::milliseconds(limit);
+        const auto start = std::chrono::steady_clock::now();
+        const auto result = search({Position::fromFen(Published[1].fen)}, limits);
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+        check(took.count() < limit + 100, "took " + std::to_string(took.count()) + " ms instead of " + std::to_string(limit));
+        check(canPlay(Position::fromFen(Published[1].fen), result.best.toString()), "out of time, but still a legal move");
+    }
+}
+
+/// The AI against someone who plays any legal move, which it must always beat.
+void testAgainstRandom() {
+    std::mt19937 random(2026);
+    int wins = 0, halfMoves = 0;
+    for (int number = 0; number < 10; number++) {
+        Game game;
+        const Color ai = number % 2 == 0 ? White : Black;
+        while (game.state() == GameState::Playing) {
+            const auto moves = legalMoves(game.position());
+            Move move = moves.begin()[random() % moves.size()];
+            if (game.position().sideToMove() == ai) {
+                SearchLimits limits;
+                limits.depth = 3;
+                move = search(game.history(), limits).best;
+                check(game.findMove(move.toString()).has_value(), "the AI must play a legal move");
+            }
+            game.play(move);
+            halfMoves++;
+        }
+        wins += game.state() == GameState::Checkmate && game.position().sideToMove() != ai;
+    }
+    std::cout << "against random moves: " << wins << " wins in 10 games, " << halfMoves / 20 << " moves on average\n";
+    check(wins == 10, "should beat random moves every time");
+}
+
+/// Winning endgames, played out against itself: it must finish the job, not wander.
+void testEndgames() {
+    for (std::string_view fen : {"4k3/8/8/8/8/8/8/Q3K3 w - - 0 1", "8/8/3k4/8/8/8/8/R3K3 w - - 0 1",
+                                 "r3k3/8/8/3K4/8/8/8/8 b - - 0 1", "4k3/8/8/8/8/8/4P3/4K2R w K - 0 1",
+                                 "8/8/3k4/8/8/8/8/2B1KB2 w - - 0 1", "8/8/8/3k4/8/8/8/K1B2B2 w - - 0 1",
+                                 "2b1kb2/8/8/8/3K4/8/8/8 b - - 0 1"}) {
+        Game game(Position::fromFen(fen));
+        const Color winner = game.position().sideToMove();
+        while (game.state() == GameState::Playing) {
+            SearchLimits limits;
+            limits.depth = 5;
+            game.play(search(game.history(), limits).best);
+        }
+        check(game.state() == GameState::Checkmate && game.position().sideToMove() != winner,
+              "should win " + std::string(fen) + ", ended at " + game.position().toFen());
+        std::cout << fen << ": over after " << game.history().size() / 2 << " moves\n";
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -175,10 +350,19 @@ int main(int argc, char** argv) {
         testEnPassant();
         testPromotion();
         testCheck();
+    } else if (which == "search") {
+        testEvaluation();
+        testPuzzles();
+        testPruning();
+        testDraws();
+        testTimeLimit();
+    } else if (which == "games") {
+        testAgainstRandom();
+        testEndgames();
     } else if (which == "perft" || which == "deep") {
         testPerft(which == "deep");
     } else {
-        std::cerr << "Usage: chess-tests rules|perft|deep\n";
+        std::cerr << "Usage: chess-tests rules|perft|search|games|deep\n";
         return 2;
     }
     std::cout << (failures == 0 ? "All good.\n" : std::to_string(failures) + " failed.\n");
