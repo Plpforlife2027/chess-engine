@@ -32,6 +32,13 @@ inline Square popSquare(Bitboard& set) {
     return s;
 }
 
+/// Scrambles a number, so that 1, 2, 3... become unrelated 64-bit numbers (SplitMix64).
+constexpr std::uint64_t mix(std::uint64_t n) {
+    n = (n ^ (n >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    n = (n ^ (n >> 27)) * 0x94D049BB133111EBULL;
+    return n ^ (n >> 31);
+}
+
 inline std::string squareName(Square s) {
     return {static_cast<char>('a' + fileOf(s)), static_cast<char>('1' + rankOf(s))};
 }

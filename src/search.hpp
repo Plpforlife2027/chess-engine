@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "movegen.hpp"
+#include "table.hpp"
 
 namespace chess {
 
@@ -18,9 +19,9 @@ int mateIn(int score);
 struct SearchLimits {
     int depth = MaxDepth;
     std::chrono::milliseconds time = std::chrono::milliseconds::max();
-    /// Skip lines that can't change the result (alpha-beta). Only the tests
-    /// turn it off, to prove that it never changes the answer.
-    bool pruning = true;
+    /// Off means trying everything: nothing is skipped or remembered. Only the
+    /// tests do that, to prove that the shortcuts never change the answer.
+    bool shortcuts = true;
 };
 
 struct SearchResult {
@@ -34,7 +35,9 @@ struct SearchResult {
 /// Finds the best move. `history` is every position of the game so far, the
 /// current one last: without it, repeating a position can't be recognized.
 /// There must be a legal move. `onDepth` hears about each finished depth.
+/// Pass the same table for every move of a game and it keeps what it learned.
 SearchResult search(const std::vector<Position>& history, const SearchLimits& limits,
-                    const std::function<void(const SearchResult&)>& onDepth = {});
+                    const std::function<void(const SearchResult&)>& onDepth = {},
+                    TranspositionTable* table = nullptr);
 
 }  // namespace chess

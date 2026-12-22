@@ -7,14 +7,6 @@
 
 namespace chess {
 
-/// Squares a piece attacks. A sliding piece stops at the first piece in its
-/// way, and that square counts as attacked, whoever stands on it.
-Bitboard pawnAttacks(Color c, Square s);
-Bitboard knightAttacks(Square s);
-Bitboard kingAttacks(Square s);
-Bitboard bishopAttacks(Square s, Bitboard occupied);
-Bitboard rookAttacks(Square s, Bitboard occupied);
-
 /// A list of moves that never allocates memory. No known chess position has
 /// more than 218 legal moves, so 256 is enough.
 class MoveList {
@@ -33,5 +25,8 @@ private:
 /// Every move the rules allow. If it's empty, the game is over: checkmate if
 /// the side to move is in check, stalemate if not.
 MoveList legalMoves(const Position& position);
+
+/// Only the legal captures and promotions.
+MoveList legalCaptures(const Position& position);
 
 }  // namespace chess

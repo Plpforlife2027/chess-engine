@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "movegen.hpp"
+#include "attacks.hpp"
 
 namespace chess {
 
@@ -14,6 +14,26 @@ constexpr std::string_view PieceLetters = "PNBRQKpnbrqk";
 
 constexpr Square A1 = 0, E1 = 4, H1 = 7;
 constexpr Square A8 = 56, E8 = 60, H8 = 63;
+
+// A random-looking number for every piece on every square, and for the rest
+// of what makes positions different. A position's key is all of its numbers
+// XORed together, so a move only has to change a few ("Zobrist hashing").
+constexpr auto PieceKeys = [] {
+    std::array<std::uint64_t, 2 * 6 * 64> keys{};
+    for (std::size_t i = 0; i < keys.size(); i++)
+        keys[i] = mix((i + 1) * 0x9E3779B97F4A7C15ULL);
+    return keys;
+}();
+constexpr auto StateKeys = [] {  // 16 castling states, Black to move, 8 en passant files.
+    std::array<std::uint64_t, 16 + 1 + 8> keys{};
+    for (std::size_t i = 0; i < keys.size(); i++)
+        keys[i] = mix((i + 1001) * 0x9E3779B97F4A7C15ULL);
+    return keys;
+}();
+
+constexpr std::uint64_t pieceKey(Color c, PieceType t, Square s) {
+    return PieceKeys[static_cast<std::size_t>((c * 6 + t) * 64 + s)];
+}
 
 [[noreturn]] void reject(const std::string& why) { throw std::invalid_argument("Bad FEN: " + why); }
 
@@ -59,31 +79,30 @@ std::uint8_t rightsKept(Square s) {
 void Position::put(Color c, PieceType t, Square s) {
     byPiece_[c][t] |= bit(s);
     byColor_[c] |= bit(s);
+    board_[static_cast<std::size_t>(s)] = t;
+    piecesKey_ ^= pieceKey(c, t, s);
 }
 
 void Position::remove(Color c, PieceType t, Square s) {
     byPiece_[c][t] &= ~bit(s);
     byColor_[c] &= ~bit(s);
+    board_[static_cast<std::size_t>(s)] = NoPiece;
+    piecesKey_ ^= pieceKey(c, t, s);  // The same XOR twice cancels out.
 }
 
-PieceType Position::pieceOn(Color c, Square s) const {
-    if (!(byColor_[c] & bit(s)))
-        return NoPiece;
-    for (PieceType t : {Pawn, Knight, Bishop, Rook, Queen, King})
-        if (byPiece_[c][t] & bit(s))
-            return t;
-    return NoPiece;
+std::uint64_t Position::key() const {
+    return piecesKey_ ^ StateKeys[castling_] ^ (side_ == Black ? StateKeys[16] : 0) ^
+           (enPassant_ != NoSquare ? StateKeys[17 + static_cast<std::size_t>(fileOf(enPassant_))] : 0);
 }
 
-bool Position::isAttacked(Square s, Color by) const {
+Bitboard Position::attackers(Square s, Color by, Bitboard occupied) const {
     // Look from the square outwards: if a knight standing here would reach an
     // enemy knight, that knight reaches here. The same goes for every piece,
     // except that pawns look the other way.
     const auto& theirs = byPiece_[by];
-    return (pawnAttacks(~by, s) & theirs[Pawn]) || (knightAttacks(s) & theirs[Knight]) ||
-           (kingAttacks(s) & theirs[King]) ||
-           (bishopAttacks(s, occupied()) & (theirs[Bishop] | theirs[Queen])) ||
-           (rookAttacks(s, occupied()) & (theirs[Rook] | theirs[Queen]));
+    return (pawnAttacks(~by, s) & theirs[Pawn]) | (knightAttacks(s) & theirs[Knight]) |
+           (kingAttacks(s) & theirs[King]) | (bishopAttacks(s, occupied) & (theirs[Bishop] | theirs[Queen])) |
+           (rookAttacks(s, occupied) & (theirs[Rook] | theirs[Queen]));
 }
 
 Position Position::after(Move move) const {

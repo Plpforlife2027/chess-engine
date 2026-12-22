@@ -17,8 +17,8 @@ if(MINGW)
 endif()
 
 # The rules of chess, used by the program, the tests, and later the Unity game.
-add_library(chess STATIC 
-  src/position.cpp src/movegen.cpp src/perft.cpp src/evaluate.cpp src/search.cpp src/game.cpp)
+add_library(chess STATIC
+  src/attacks.cpp src/position.cpp src/movegen.cpp src/perft.cpp src/evaluate.cpp src/search.cpp src/game.cpp)
 target_include_directories(chess PUBLIC src)
 
 add_executable(chess-cli src/main.cpp src/play.cpp)
@@ -31,3 +31,4 @@ add_test(NAME rules COMMAND chess-tests rules)
 add_test(NAME perft COMMAND chess-tests perft)
 add_test(NAME search COMMAND chess-tests search)
 add_test(NAME games COMMAND chess-tests games)
+add_custom_target(deep COMMAND chess-tests deep USES_TERMINAL) # Too slow for every ctest run.

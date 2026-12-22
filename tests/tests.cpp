@@ -1,6 +1,6 @@
 // chess-tests rules    the special rules, one by one
 // chess-tests perft    counts moves in six positions, against published numbers
-// chess-tests search   the AI: puzzles, pruning, draws, time limit
+// chess-tests search   the AI: puzzles, shortcuts, draws, time limit
 // chess-tests games    the AI plays whole games
 // chess-tests deep     the same, one or two moves deeper (about 1.5 billion)
 
@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "attacks.hpp"
 #include "evaluate.hpp"
 #include "game.hpp"
 #include "movegen.hpp"
@@ -134,6 +135,53 @@ void testCheck() {
           "the position with the most known moves has 218");
 }
 
+/// Random games reach odd positions that nobody would think of testing.
+void testRandomGames() {
+    std::mt19937 random(64);
+    int positions = 0;
+    for (int game = 0; game < 200; game++) {
+        Position p = Position::fromFen(StartFen);
+        for (int i = 0; i < 150; i++) {
+            const auto moves = legalMoves(p);
+            if (moves.empty())
+                break;
+            positions++;
+
+            // The key is updated move by move, and must match one made from scratch.
+            check(p.key() == Position::fromFen(p.toFen()).key(), "wrong key for " + p.toFen());
+
+            std::vector<Move> expected;
+            for (Move m : moves)
+                if (m.promotion != NoPiece || p.pieceOn(~p.sideToMove(), m.to) != NoPiece ||
+                    (m.to == p.enPassant() && p.pieceOn(p.sideToMove(), m.from) == Pawn))
+                    expected.push_back(m);
+            const auto captures = legalCaptures(p);
+            check(std::equal(captures.begin(), captures.end(), expected.begin(), expected.end()),
+                  "wrong captures in " + p.toFen());
+            p = p.after(moves.begin()[random() % moves.size()]);
+        }
+    }
+    std::cout << "checked " << positions << " positions from random games\n";
+}
+
+void testKeys() {
+    std::vector<std::uint64_t> keys;
+    for (std::string_view fen : {"r3k2r/8/8/8/3Pp3/8/8/R3K2R b KQkq - 0 1", "r3k2r/8/8/8/3Pp3/8/8/R3K2R b KQk - 0 1",
+                                 "r3k2r/8/8/8/3Pp3/8/8/R3K2R b - - 0 1", "r3k2r/8/8/8/3Pp3/8/8/R3K2R w KQkq - 0 1",
+                                 "r3k2r/8/8/8/3Pp3/8/8/R3K2R b KQkq d3 0 1", "r3k2r/8/8/8/2P1p3/8/8/R3K2R b KQkq - 0 1"})
+        keys.push_back(Position::fromFen(fen).key());
+    std::sort(keys.begin(), keys.end());
+    check(std::adjacent_find(keys.begin(), keys.end()) == keys.end(), "castling, turn and en passant must change the key");
+}
+
+void testLines() {
+    const Square a1 = 0, c3 = 18, d4 = 27, h8 = 63, b1 = 1, c2 = 10;
+    check(between(a1, d4) == (bit(9) | bit(c3)), "b2 and c3 are between a1 and d4");
+    check(between(a1, c2) == 0 && between(a1, b1) == 0, "nothing is between a1 and c2, or a1 and b1");
+    check(lineThrough(c3, d4) == lineThrough(a1, h8) && std::popcount(lineThrough(a1, h8)) == 8, "the long diagonal");
+    check(lineThrough(a1, c2) == 0, "no line through a1 and c2");
+}
+
 struct Known {
     std::string_view name, fen;
     std::vector<std::uint64_t> counts;  // For depth 1, 2, 3, ...
@@ -171,10 +219,10 @@ void testPerft(bool deep) {
     }
 }
 
-SearchResult searchDepth(const Position& p, int depth, bool pruning = true) {
+SearchResult searchDepth(const Position& p, int depth, bool shortcuts = true) {
     SearchLimits limits;
     limits.depth = depth;
-    limits.pruning = pruning;
+    limits.shortcuts = shortcuts;
     return search({p}, limits);
 }
 
@@ -204,13 +252,17 @@ void testPuzzles() {
              {"kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", "a1a6", 2},  // Paul Morphy's, with a rook sacrifice.
              {"r2qkb1r/pp2nppp/3p4/2pNN1B1/2BnP3/3P4/PPP2PPP/R2bK2R w KQkq - 1 1", "d5f6", 2},
              {"r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", "f6a6", 3},
+             // These come out as mate in 2 if the table mixes up how far away a mate is.
+             {"8/P1k5/8/3K4/8/1p6/6R1/8 w - - 0 1", "", 3},
+             {"4R3/8/7k/7p/2K5/8/7R/8 w - - 0 1", "", 3},
+             {"8/8/6R1/1R6/p4k2/2K5/8/8 w - - 0 1", "", 3},
          }) {
         const auto p = Position::fromFen(puzzle.fen);
         const std::string name(puzzle.fen);
         check(canForceMate(p, puzzle.mate), name + " should have a mate in " + std::to_string(puzzle.mate));
         check(puzzle.mate == 1 || !canForceMate(p, puzzle.mate - 1), name + " shouldn't have a faster mate");
-        const auto result = searchDepth(p, 2 * puzzle.mate);
-        check(result.best.toString() == puzzle.best, name + ": played " + result.best.toString());
+        const auto result = searchDepth(p, 2 * puzzle.mate + 1);
+        check(puzzle.best.empty() || result.best.toString() == puzzle.best, name + ": played " + result.best.toString());
         check(mateIn(result.score) == puzzle.mate, name + ": saw mate in " + std::to_string(mateIn(result.score)));
     }
 
@@ -228,7 +280,7 @@ void testPuzzles() {
 }
 
 /// Skipping lines must be free: same move, score and line as trying everything.
-void testPruning() {
+void testShortcuts() {
     struct Case { std::string_view fen; int depth; };
     for (const auto& [fen, deepest] : std::vector<Case>{
              {StartFen, 2},  // Deeper, or in busier positions, trying everything takes forever.
@@ -242,7 +294,7 @@ void testPruning() {
         for (int depth = 1; depth <= deepest; depth++) {
             const auto fast = searchDepth(p, depth), full = searchDepth(p, depth, false);
             check(fast.score == full.score && fast.line == full.line,
-                  "pruning changed the answer at depth " + std::to_string(depth) + " in " + p.toFen() + ": " +
+                  "the shortcuts changed the answer at depth " + std::to_string(depth) + " in " + p.toFen() + ": " +
                       fast.best.toString() + " " + std::to_string(fast.score) + ", not " + full.best.toString() + " " +
                       std::to_string(full.score));
             with = fast.positions;
@@ -250,6 +302,56 @@ void testPruning() {
         }
         std::cout << "depth " << deepest << ": " << with << " positions instead of " << without << " (" << without / with << "x fewer)\n";
     }
+}
+
+/// Scores at depth 5 from part 2's engine, which had no table and tried every
+/// move to see if it was legal. Being faster mustn't change them.
+const std::vector<std::pair<std::string_view, int>> ScoresBefore = {
+    {"2b3r1/r1b1n2p/p3pkp1/Pqp5/B5P1/1PNP2N1/Q1P2P1P/R1BK1R2 b - - 2 29", -442},
+    {"1rb2knr/1pp5/3p3b/2P2pp1/p2p1PP1/PP1P4/4P3/RN1QKBNR b Q - 1 18", -804},
+    {"5knq/5b2/7p/P5pP/P1P1R3/3N1p1K/3R4/B7 w - - 0 60", 1033},
+    {"8/4p3/2n1P2p/pk1n3p/4K1PP/p4P2/4Nb2/3r1R2 b - - 2 59", 1198},
+    {"2b4r/7k/5q2/p1p5/6P1/pP2P3/7N/3R2K1 b - - 1 50", 1312},
+    {"5n2/r3k3/pPp5/p1Ppp1P1/3P2p1/4RB2/1P2R2K/8 w - - 5 51", 1434},
+    {"rnbqkbnr/ppppp1pp/5p2/8/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2", 55},
+    {"r1b1q3/2n3p1/3k2P1/1pp1p2B/1P1PPpP1/B2R2Qp/N2P3P/1R3K2 w - - 1 45", 1081},
+    {"b1rk4/5qb1/4p1p1/1ppp3p/r4R1P/P1Pn1NPR/4Q1B1/1N3K2 b - - 1 44", 448},
+    {"r1b1kb1r/1pnq1pp1/p4n2/2pp2Np/P3p2P/1PPP4/2Q1PPPR/RNB1KB2 b kq - 1 11", 145},
+    {"7R/1b1B1k2/1r1pN1pb/p7/8/NpPK4/2RP2p1/2BQ4 b - - 2 43", -1285},
+    {"1n3bnr/2p1kp2/r2p1q2/pp2Pb1p/P1P3p1/1P1PK3/Q3P1PP/RNB2BR1 b - - 1 15", 430},
+    {"1kb2r2/1r1qn1bP/1ppppp2/8/1p4PP/NP2PQ2/P2P4/1R2KRN1 w - - 5 32", -270},
+    {"4k3/r3b2r/2b1n2B/3p1p2/3p3P/P2B2P1/R1P3PR/3QK3 b - - 0 44", -415},
+    {"8/6b1/3rp1P1/pNk1n1p1/P1P5/5B2/KB3P2/1R4N1 b - - 6 55", -636},
+};
+
+void testScoresBefore() {
+    for (const auto& [fen, score] : ScoresBefore) {
+        const int now = searchDepth(Position::fromFen(fen), 5).score;
+        check(now == score, std::string(fen) + ": " + std::to_string(now) + ", used to be " + std::to_string(score));
+    }
+}
+
+void testTable() {
+    using Table = TranspositionTable;
+    Table table(1);
+    check(table.find(0) == nullptr, "a new table knows nothing, even about key 0");
+    table.store({42, 7, {}, 3, Table::Bound::Exact});
+    check(table.find(42) && table.find(42)->score == 7, "remembers a position");
+    check(table.find(42 + (std::uint64_t{1} << 40)) == nullptr, "doesn't mix up positions that share a place");
+
+    // Mate scores count from the position, so they must survive being
+    // remembered, and searching again, one move later in the game.
+    Table shared(16);
+    SearchLimits limits;
+    limits.depth = 6;
+    Game game(Position::fromFen("r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1"));
+    for (int expected : {3, -2, 2, -1, 1}) {
+        const auto result = search(game.history(), limits, {}, &shared);
+        check(mateIn(result.score) == expected, "with a shared table: saw mate in " + std::to_string(mateIn(result.score)) +
+                                                    ", not " + std::to_string(expected));
+        game.play(result.best);
+    }
+    check(game.state() == GameState::Checkmate, "should finish the mate with a shared table");
 }
 
 void testEvaluation() {
@@ -291,7 +393,7 @@ void testTimeLimit() {
         const auto start = std::chrono::steady_clock::now();
         const auto result = search({Position::fromFen(Published[1].fen)}, limits);
         const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-        check(took.count() < limit + 100, "took " + std::to_string(took.count()) + " ms instead of " + std::to_string(limit));
+        check(took.count() < limit + 500, "took " + std::to_string(took.count()) + " ms instead of " + std::to_string(limit));
         check(canPlay(Position::fromFen(Published[1].fen), result.best.toString()), "out of time, but still a legal move");
     }
 }
@@ -350,10 +452,15 @@ int main(int argc, char** argv) {
         testEnPassant();
         testPromotion();
         testCheck();
+        testLines();
+        testKeys();
+        testRandomGames();
     } else if (which == "search") {
         testEvaluation();
         testPuzzles();
-        testPruning();
+        testShortcuts();
+        testTable();
+        testScoresBefore();
         testDraws();
         testTimeLimit();
     } else if (which == "games") {

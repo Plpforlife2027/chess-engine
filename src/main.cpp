@@ -17,7 +17,7 @@
 
 namespace {
 
-constexpr const char* Usage = 
+constexpr const char* Usage =
     "Usage: chess-cli play [white|black] [SECONDS]\n"
     "       chess-cli best SECONDS [FEN]\n"
     "       chess-cli moves [FEN]\n"
@@ -44,6 +44,7 @@ int showBest(const chess::Position& position, int seconds) {
     }
     chess::SearchLimits limits;
     limits.time = std::chrono::seconds(seconds);
+    chess::TranspositionTable table(256);
     const auto start = std::chrono::steady_clock::now();
     const auto result = chess::search({position}, limits, [&](const chess::SearchResult& r) {
         const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
@@ -56,7 +57,7 @@ int showBest(const chess::Position& position, int seconds) {
         for (chess::Move move : r.line)
             std::cout << ' ' << move.toString();
         std::cout << std::endl;
-    });
+    }, &table);
     std::cout << "Best move: " << result.best.toString() << '\n';
     return 0;
 }

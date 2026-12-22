@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
+#include <utility>
 
 #include "evaluate.hpp"
 
@@ -15,31 +17,29 @@ struct OutOfTime {};
 
 class Searcher {
 public:
-    Searcher(const std::vector<Position>& history, const SearchLimits& limits)
-        : path_(history), limits_(limits), start_(Clock::now()) {}
+    Searcher(const std::vector<Position>& history, const SearchLimits& limits, TranspositionTable& table)
+        : root_(history.back()), limits_(limits), table_(table), start_(Clock::now()) {
+        for (const Position& position : history)
+            keys_.push_back(position.key());
+    }
 
     SearchResult run(const std::function<void(const SearchResult&)>& onDepth) {
         SearchResult result;
         // One move deeper each time. It costs little, since the last depth is
         // most of the work, and it means there's always an answer when time
-        // runs out. The best line so far is also tried first at the next
-        // depth, which lets alpha-beta skip much more.
-        for (int depth = 1; depth <= limits_.depth; depth++) {
-            depth_ = depth;
+        // runs out. What was learned also makes the next depth faster.
+        for (depth_ = 1; depth_ <= limits_.depth; depth_++) {
             std::vector<Move> line;
             int score = 0;
-            const std::size_t pathLength = path_.size();
             try {
-                score = negamax(depth, 0, -Infinite, Infinite, true, line);
+                score = negamax(root_, depth_, 0, -Infinite, Infinite, line);
             } catch (const OutOfTime&) {
-                path_.erase(path_.begin() + static_cast<std::ptrdiff_t>(pathLength), path_.end());
                 break;
             }
-            result = {line.front(), score, depth, positions_, line};
-            bestLine_ = line;
+            result = {line.front(), score, depth_, positions_, line};
             if (onDepth)
                 onDepth(result);
-            if (mateIn(score) != 0 && std::abs(mateIn(score)) * 2 <= depth)
+            if (mateIn(score) != 0 && std::abs(mateIn(score)) * 2 <= depth_)
                 break;  // Looking further can't find a faster mate.
         }
         result.positions = positions_;
@@ -48,46 +48,83 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+    using Bound = TranspositionTable::Bound;
 
-    /// The best score the side to move can force, looking `depth` half-moves
+    /// The best score the side to move can force, looking depth half-moves
     /// ahead. What's good for one side is equally bad for the other, so the
     /// opponent's best score, negated, is ours.
     ///
     /// Alpha is what we can already force elsewhere, beta what the opponent
     /// can. Once a move scores beta or more, the opponent will never let us
     /// get here, so the other moves don't matter.
-    int negamax(int depth, int ply, int alpha, int beta, bool onBestLine, std::vector<Move>& line) {
-        if (depth == 0)
-            return followCaptures(ply, alpha, beta);
-        countPosition();
+    int negamax(const Position& position, int depth, int ply, int alpha, int beta, std::vector<Move>& line) {
         line.clear();
+        if (ply > 0 && (isRepetition(position) || insufficientMaterial(position)))
+            return 0;
+        if (depth == 0)
+            return followCaptures(position, ply, alpha, beta);
+        countPosition();
 
-        const Position position = path_.back();
         const MoveList moves = legalMoves(position);
         if (moves.empty())
             return position.inCheck() ? -MateScore + ply : 0;
-        if (ply > 0 && isDraw(position))
+        if (ply > 0 && position.halfmoveClock() >= 100)
             return 0;
 
-        const bool follow = onBestLine && static_cast<std::size_t>(ply) < bestLine_.size();
-        OrderedMoves ordered(position, moves, follow ? &bestLine_[static_cast<std::size_t>(ply)] : nullptr);
+        // With only one number between alpha and beta, the question is just
+        // "better or not?", and what we remember may already answer it.
+        const bool yesOrNo = beta - alpha == 1;
+        std::optional<Move> remembered;
+        if (limits_.shortcuts) {
+            if (const auto* known = table_.find(position.key())) {
+                remembered = known->best;
+                const int score = fromTable(known->score, ply);
+                if (yesOrNo && known->depth == depth &&
+                    (known->bound == Bound::Exact || (known->bound == Bound::AtLeast && score >= beta) ||
+                     (known->bound == Bound::AtMost && score <= alpha)))
+                    return score;
+            }
+        }
 
+        const int alphaBefore = alpha;
         int best = -Infinite;
+        Move bestMove;
         std::vector<Move> reply;
+        OrderedMoves ordered(moves, [&](Move move) { return promise(position, move, ply, remembered); });
         for (std::size_t i = 0; i < moves.size(); i++) {
             const Move move = ordered.next();
-            path_.push_back(position.after(move));
-            const int score = -negamax(depth - 1, ply + 1, -beta, limits_.pruning ? -alpha : Infinite, follow && i == 0, reply);
-            path_.pop_back();
+            const Position next = position.after(move);
+            keys_.push_back(next.key());
+            int score = 0;
+            // The first move is usually the best. So for the others, only ask
+            // whether they're better, which is quicker to answer, and find out
+            // by how much only if they are ("principal variation search").
+            const bool askFirst = limits_.shortcuts && i > 0;
+            if (askFirst)
+                score = -negamax(next, depth - 1, ply + 1, -alpha - 1, -alpha, reply);
+            if (!askFirst || (score > alpha && score < beta))
+                score = -negamax(next, depth - 1, ply + 1, -beta, limits_.shortcuts ? -alpha : Infinite, reply);
+            keys_.pop_back();
 
             if (score > best) {
                 best = score;
-                line.assign(1, move);
-                line.insert(line.end(), reply.begin(), reply.end());
+                bestMove = move;
+                if (!yesOrNo) {
+                    line.assign(1, move);
+                    line.insert(line.end(), reply.begin(), reply.end());
+                }
             }
             alpha = std::max(alpha, score);
-            if (limits_.pruning && alpha >= beta)
+            if (limits_.shortcuts && alpha >= beta) {
+                if (isQuiet(position, move))
+                    rememberRefutation(position.sideToMove(), move, depth, ply);
                 break;
+            }
+        }
+
+        if (limits_.shortcuts) {
+            const Bound bound = best <= alphaBefore ? Bound::AtMost : best >= beta ? Bound::AtLeast : Bound::Exact;
+            table_.store({position.key(), toTable(best, ply), bestMove, static_cast<std::int8_t>(depth), bound});
         }
         return best;
     }
@@ -95,14 +132,15 @@ private:
     /// Judging a position in the middle of a trade is misleading: "I won a
     /// queen" looks great just before the queen is taken back. So keep going,
     /// with captures and promotions only, until things are quiet.
-    int followCaptures(int ply, int alpha, int beta) {
+    ///
+    /// Most of the time is spent here, so it doesn't check for stalemate. The
+    /// next depth will.
+    int followCaptures(const Position& position, int ply, int alpha, int beta) {
         countPosition();
-        const Position position = path_.back();
-        const MoveList moves = legalMoves(position);
         const bool inCheck = position.inCheck();
-        if (moves.empty())
-            return inCheck ? -MateScore + ply : 0;
-        if (isDraw(position))
+        if (position.halfmoveClock() >= 100)
+            return inCheck && legalMoves(position).empty() ? -MateScore + ply : 0;
+        if (insufficientMaterial(position))
             return 0;
 
         // Nobody has to capture, so the score is at least what it is now.
@@ -111,21 +149,20 @@ private:
         if (!inCheck) {
             best = evaluate(position);
             alpha = std::max(alpha, best);
-            if (limits_.pruning && alpha >= beta)
+            if (limits_.shortcuts && alpha >= beta)
                 return best;
         }
 
-        OrderedMoves ordered(position, moves, nullptr);
+        const MoveList moves = inCheck ? legalMoves(position) : legalCaptures(position);
+        if (inCheck && moves.empty())
+            return -MateScore + ply;
+        OrderedMoves ordered(moves, [&](Move move) { return capturePromise(position, move); });
         for (std::size_t i = 0; i < moves.size(); i++) {
-            const Move move = ordered.next();
-            if (!inCheck && !OrderedMoves::isCaptureOrPromotion(position, move))
-                break;  // They come first, so only quiet moves are left.
-            path_.push_back(position.after(move));
-            const int score = -followCaptures(ply + 1, -beta, limits_.pruning ? -alpha : Infinite);
-            path_.pop_back();
+            const Position next = position.after(ordered.next());
+            const int score = -followCaptures(next, ply + 1, -beta, limits_.shortcuts ? -alpha : Infinite);
             best = std::max(best, score);
             alpha = std::max(alpha, score);
-            if (limits_.pruning && alpha >= beta)
+            if (limits_.shortcuts && alpha >= beta)
                 break;
         }
         return best;
@@ -135,12 +172,12 @@ private:
     /// tried, the more alpha-beta can skip.
     class OrderedMoves {
     public:
-        OrderedMoves(const Position& position, const MoveList& moves, const Move* first) : size_(moves.size()) {
+        template <typename Promise>
+        OrderedMoves(const MoveList& moves, Promise promise) : size_(moves.size()) {
             std::size_t i = 0;
             for (Move move : moves) {
                 moves_[i] = move;
-                promise_[i] = first && move == *first ? 1'000'000 : promise(position, move);
-                i++;
+                promise_[i++] = promise(move);
             }
         }
 
@@ -149,52 +186,83 @@ private:
             for (std::size_t i = given_ + 1; i < size_; i++)
                 if (promise_[i] > promise_[best])
                     best = i;
-            // Move the ones in between up by one, so equals stay in order.
-            const Move move = moves_[best];
-            const int promised = promise_[best];
-            for (std::size_t i = best; i > given_; i--) {
-                moves_[i] = moves_[i - 1];
-                promise_[i] = promise_[i - 1];
-            }
-            moves_[given_] = move;
-            promise_[given_] = promised;
-            given_++;
-            return move;
+            std::swap(moves_[best], moves_[given_]);
+            std::swap(promise_[best], promise_[given_]);
+            return moves_[given_++];
         }
-
-        static bool isCaptureOrPromotion(const Position& position, Move move) { return promise(position, move) > 0; }
 
     private:
-        /// Taking something valuable with something cheap is the best bet.
-        static int promise(const Position& position, Move move) {
-            const Color us = position.sideToMove();
-            const PieceType piece = position.pieceOn(us, move.from);
-            PieceType captured = position.pieceOn(~us, move.to);
-            if (piece == Pawn && move.to == position.enPassant())
-                captured = Pawn;
-            int total = 0;
-            if (captured != NoPiece)
-                total += 10'000 + 10 * pieceValue(captured) - pieceValue(piece);
-            if (move.promotion != NoPiece)
-                total += 10'000 + pieceValue(move.promotion);
-            return total;
-        }
-
         std::array<Move, 256> moves_;
         std::array<int, 256> promise_;
         std::size_t size_;
         std::size_t given_ = 0;
     };
 
+    static PieceType capturedBy(const Position& position, Move move) {
+        const Color us = position.sideToMove();
+        if (move.to == position.enPassant() && position.pieceOn(us, move.from) == Pawn)
+            return Pawn;
+        return position.pieceOn(~us, move.to);
+    }
+
+    static bool isQuiet(const Position& position, Move move) {
+        return move.promotion == NoPiece && capturedBy(position, move) == NoPiece;
+    }
+
+    static constexpr int CaptureFirst = 1'000'000;
+
+    /// Taking something valuable with something cheap is the best bet.
+    static int capturePromise(const Position& position, Move move) {
+        const PieceType captured = capturedBy(position, move);
+        int total = 0;
+        if (captured != NoPiece)
+            total += CaptureFirst + 10 * pieceValue(captured) - pieceValue(position.pieceOn(position.sideToMove(), move.from));
+        if (move.promotion != NoPiece)
+            total += CaptureFirst + pieceValue(move.promotion);
+        return total;
+    }
+
+    /// First what was best here before, then captures, then quiet moves that
+    /// worked in similar positions.
+    int promise(const Position& position, Move move, int ply, const std::optional<Move>& remembered) const {
+        if (remembered && move == *remembered)
+            return 10 * CaptureFirst;
+        if (const int capture = capturePromise(position, move); capture > 0)
+            return capture;
+        const auto& killers = killers_[static_cast<std::size_t>(ply)];
+        if (move == killers[0]) return CaptureFirst - 1;
+        if (move == killers[1]) return CaptureFirst - 2;
+        return worked_[position.sideToMove()][static_cast<std::size_t>(move.from)][static_cast<std::size_t>(move.to)];
+    }
+
+    /// A quiet move was so good that the opponent won't allow this position.
+    /// It may well be just as good after the opponent's other moves.
+    void rememberRefutation(Color us, Move move, int depth, int ply) {
+        auto& killers = killers_[static_cast<std::size_t>(ply)];
+        if (move != killers[0]) {
+            killers[1] = killers[0];
+            killers[0] = move;
+        }
+        int& worked = worked_[us][static_cast<std::size_t>(move.from)][static_cast<std::size_t>(move.to)];
+        worked = std::min(worked + depth * depth, CaptureFirst / 2);
+    }
+
+    /// "Mate in 3 from the start of the search" means something else when the
+    /// same position comes up later, so the table counts from the position itself.
+    static std::int16_t toTable(int score, int ply) {
+        return static_cast<std::int16_t>(mateIn(score) == 0 ? score : score > 0 ? score + ply : score - ply);
+    }
+    static int fromTable(int score, int ply) {
+        return mateIn(score) == 0 ? score : score > 0 ? score - ply : score + ply;
+    }
+
     /// One repetition already counts as a draw: if a side could do better, it
     /// would have the first time.
-    bool isDraw(const Position& position) const {
-        if (position.halfmoveClock() >= 100 || insufficientMaterial(position))
-            return true;
-        const std::size_t last = path_.size() - 1;
+    bool isRepetition(const Position& position) const {
+        const std::size_t last = keys_.size() - 1;
         const std::size_t back = std::min(last, static_cast<std::size_t>(position.halfmoveClock()));
         for (std::size_t i = 4; i <= back; i += 2)
-            if (path_[last - i].samePlacement(position))
+            if (keys_[last - i] == keys_[last])
                 return true;
         return false;
     }
@@ -207,10 +275,13 @@ private:
             throw OutOfTime{};
     }
 
-    std::vector<Position> path_;  // The game so far, then the moves being tried.
-    SearchLimits limits_;
-    Clock::time_point start_;
-    std::vector<Move> bestLine_;
+    const Position root_;
+    const SearchLimits limits_;
+    TranspositionTable& table_;
+    const Clock::time_point start_;
+    std::vector<std::uint64_t> keys_;  // The game so far, then the moves being tried.
+    std::array<std::array<Move, 2>, MaxDepth + 1> killers_{};
+    std::array<std::array<std::array<int, 64>, 64>, 2> worked_{};
     std::uint64_t positions_ = 0;
     int depth_ = 0;
 };
@@ -225,8 +296,11 @@ int mateIn(int score) {
 }
 
 SearchResult search(const std::vector<Position>& history, const SearchLimits& limits,
-                    const std::function<void(const SearchResult&)>& onDepth) {
-    return Searcher(history, limits).run(onDepth);
+                    const std::function<void(const SearchResult&)>& onDepth, TranspositionTable* table) {
+    if (table)
+        return Searcher(history, limits, *table).run(onDepth);
+    TranspositionTable own(limits.shortcuts ? 16 : 1);
+    return Searcher(history, limits, own).run(onDepth);
 }
 
 }  // namespace chess

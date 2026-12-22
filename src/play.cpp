@@ -36,11 +36,11 @@ std::string describe(GameState state, Color toMove, Color human) {
     return "";
 }
 
-void computerMoves(Game& game, std::chrono::milliseconds time) {
+void computerMoves(Game& game, std::chrono::milliseconds time, TranspositionTable& table) {
     std::cout << "Thinking..." << std::endl;
     SearchLimits limits;
     limits.time = time;
-    const SearchResult result = search(game.history(), limits);
+    const SearchResult result = search(game.history(), limits, {}, &table);
     game.play(result.best);
     std::cout << "I play " << result.best.toString() << "  (" << describe(result.score) << "; looked " << result.depth
               << " deep, " << std::fixed << std::setprecision(1) << static_cast<double>(result.positions) / 1e6
@@ -83,11 +83,12 @@ bool humanMoves(Game& game) {
 
 void playInTerminal(Color human, std::chrono::milliseconds timePerMove) {
     Game game;
+    TranspositionTable table(256);
     std::cout << "You are " << (human == White ? "White (capital letters)" : "Black (small letters)") << ".\n" << Help;
     while (game.state() == GameState::Playing) {
         std::cout << '\n' << game.position().toString() << (game.position().inCheck() ? "Check!\n" : "") << '\n';
         if (game.position().sideToMove() != human)
-            computerMoves(game, timePerMove);
+            computerMoves(game, timePerMove, table);
         else if (!humanMoves(game))
             return;
     }

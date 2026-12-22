@@ -1,10 +1,12 @@
 # Chess engine
 
+[![Tests](https://github.com/Plpforlife2027/chess-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/Plpforlife2027/chess-engine/actions/workflows/tests.yml)
+
 A chess AI written from scratch in C++20, with no libraries. You will be able
 to play against it in 3D in Unity.
 
-> **Status:** part 2 of 5. You can play against it in the terminal. Next is
-> making it faster, so it can look further ahead.
+> **Status:** part 3 of 5. You can play against it in the terminal, and it looks
+> about 10 half-moves ahead. Next is playing in 3D.
 
 ```
 I play d8h4  (I see checkmate in 1; looked 2 deep, 0.0 million positions)
@@ -54,15 +56,11 @@ Against a lone king, it also gets points for driving that king to the edge.
 the black rooks, and so on (a *bitboard*). "Which enemy pieces can this knight
 take?" is then a single AND of two numbers.
 
-**Finding legal moves takes two steps** ([`movegen.cpp`](src/movegen.cpp)):
-
-1. List every move the pieces can make.
-2. Play each one, and keep it only if our own king isn't in check afterwards.
-
-The second step is simple, and it gets the hard cases right without special
-code: pinned pieces, double check, and the rare en passant capture that
-uncovers an attack on the king along the row. It's also the slow part, which
-part 3 will deal with.
+**Only legal moves are listed** ([`movegen.cpp`](src/movegen.cpp)). In check, a
+move must take the attacker, block it, or move the king. A pinned piece may only
+move along the line it's pinned on. En passant is the exception: it empties two
+squares at once, which can uncover an attack on the king, so there it looks at
+the board as it would be.
 
 **Is a square attacked?** Look outwards from it: if a knight standing there
 could reach an enemy knight, then that knight can reach the square. The same
@@ -89,13 +87,21 @@ extra move among millions gives a wrong total. All of these match:
 Other tests check each special rule by itself and refuse impossible positions.
 To test the tests, I broke four rules on purpose, one at a time: castling
 through check, en passant, promotion, and castling after losing the rook. Both
-groups of tests caught all four.
+groups of tests caught all four. Another test plays 200 random games and checks
+the captures and the key of all 28,738 positions.
 
 ## How I know the AI works
 
-- **Skipping never changes the answer.** The tests search five positions twice,
-  with and without pruning. The move, score and expected line are identical,
-  with up to 169 times fewer positions.
+- **Shortcuts never change the answer.** The tests search five positions twice,
+  with and without them. The move, score and expected line are identical, with
+  up to 457 times fewer positions.
+- **Being faster didn't either.** I compared it with part 2's engine on 1,042
+  positions: 600 random ones at depth 4, 180 at depth 5, and 262 endgames at
+  depth 7. Eight scores differed, all explained by one deliberate choice: at the
+  very end of a line, while following captures, it no longer looks for stalemate
+  or repetition. Leaving out the stalemate check alone makes it nearly twice as
+  fast, and the next depth sees both anyway. With the checks put back, every
+  score matches.
 - **Checkmate puzzles** in 1, 2 and 3 moves. A separate brute-force solver,
   which shares no search code with the AI, confirms each answer and that no
   faster mate exists.
@@ -104,25 +110,51 @@ groups of tests caught all four.
 - **Does the endgame code earn its place?** From 20 random positions with two
   bishops against a king, looking 3 deep, it wins 17 with the "drive the king to
   the edge" rule and 1 without it.
-- **Testing the tests.** I broke the AI in six ways, one at a time. Five were
-  caught. The sixth was that endgame rule, so I added the two-bishop endgames,
-  which catch it.
+- **Testing the tests.** I broke the AI in six ways and the faster code in nine,
+  one at a time. Four got past the tests at first, so I added tests that catch
+  them. One made it announce mate in 2 when it takes 3.
 
 How strong it is against other engines isn't measured yet; that's part 5.
 
 ## Speed
 
-About **32 million moves counted per second**, on one core of a Ryzen 7
-7800X3D (1.49 billion in 46 s; the last move is counted without playing it).
-Sliding pieces still walk square by square, and every move is tried to see if
-it's legal. This is the "before" number for part 3.
+Part 3 made it **28 times faster**: the same six positions, 6 half-moves deep,
+with the same best moves and scores.
 
-The AI looks at about **800,000 positions per second** and gets 6 half-moves
-deep from the start of the game in 1.2 s.
+| | Positions looked at | Time |
+|---|---|---|
+| Part 2 | 6,665,810 | 7.80 s |
+| + faster move finding | 6,665,810 | 1.97 s |
+| + remembering, better order, quicker questions | 1,734,459 | 0.28 s |
+
+From the start of the game, 5 seconds now get it **10 half-moves deep instead
+of 6**. Counting moves (perft) went from 32 to about 190 million per second.
+All on one core of a Ryzen 7 7800X3D.
+
+**Finding moves** ([`movegen.cpp`](src/movegen.cpp),
+[`attacks.cpp`](src/attacks.cpp)). It used to play every move to see if it was
+legal, and walk square by square along rows and diagonals. Now it first works
+out what's giving check and which pieces are pinned, and looks up where a rook
+or bishop can go in a table (*magic bitboards*). It lists moves in the same
+order as before, which is why the number of positions didn't change at all.
+
+**Remembering positions** ([`table.hpp`](src/table.hpp)). Different move orders
+often reach the same position. Each position gets a 64-bit key, and the table
+remembers its score and best move (a *transposition table*).
+
+**Trying better moves first.** A quiet move that was too good for the opponent
+to allow is tried early in similar positions (*killer moves* and *history*).
+
+**Asking quicker questions.** The first move is usually the best, so for the
+others it only asks "is this better?", and finds out by how much only if the
+answer is yes (*principal variation search*).
+
+At 8 deep, the table saves 72% of the positions and the better order 45%.
 
 ## Build and run
 
-Needs a C++20 compiler and CMake. Tested with GCC 16.2 on Windows.
+Needs a C++20 compiler and CMake. Every push is built and tested with GCC
+and Clang on Linux and Visual C++ on Windows.
 
 ```
 cmake -B build -G Ninja
@@ -137,7 +169,7 @@ build/chess-cli best 5                # the best move it finds in 5 s
 build/chess-cli moves                 # the board and every legal move
 build/chess-cli perft 5               # count 5 moves deep, per first move
 build/chess-cli moves "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"
-build/chess-tests deep                # all the counts above, about 50 s
+build/chess-tests deep                # all the counts above, about 8 s
 ```
 
 Positions are written in
@@ -148,6 +180,6 @@ usual one-line notation.
 
 - [x] Part 1: board and legal moves, checked against published counts
 - [x] Part 2: the AI: looking ahead and judging positions
-- [ ] Part 3: making it fast, with before and after measurements
+- [x] Part 3: making it fast, with before and after measurements
 - [ ] Part 4: play against it in 3D, in Unity
 - [ ] Part 5: matches against other engines to measure its strength
