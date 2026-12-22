@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.20)
+project(chess-engine CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+if(MSVC)
+  add_compile_options(/W4)
+else()
+  add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+endif()
+if(MINGW)
+  add_link_options(-static) # So the programs run on PCs without GCC.
+endif()
+
+# The rules of chess, used by the program, the tests, and later the Unity game.
+add_library(chess STATIC src/position.cpp src/movegen.cpp src/perft.cpp)
+target_include_directories(chess PUBLIC src)
+
+add_executable(chess-cli src/main.cpp)
+target_link_libraries(chess-cli PRIVATE chess)
+
+enable_testing()
+add_executable(chess-tests tests/tests.cpp)
+target_link_libraries(chess-tests PRIVATE chess)
+add_test(NAME rules COMMAND chess-tests rules)
+add_test(NAME perft COMMAND chess-tests perft)
