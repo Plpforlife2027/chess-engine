@@ -270,8 +270,10 @@ private:
     void countPosition() {
         positions_++;
         // Depth 1 always finishes, so there is always a move to play.
-        if (depth_ > 1 && positions_ % 1024 == 0 && limits_.time != std::chrono::milliseconds::max() &&
-            Clock::now() - start_ >= limits_.time)
+        if (depth_ == 1 || positions_ % 1024 != 0)
+            return;
+        const bool hasLimit = limits_.time != std::chrono::milliseconds::max();
+        if ((hasLimit && Clock::now() - start_ >= limits_.time) || (limits_.stop && *limits_.stop))
             throw OutOfTime{};
     }
 

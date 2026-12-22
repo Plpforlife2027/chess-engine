@@ -1,0 +1,1 @@
+{ "name": "ChessGame", "references": ["Unity.InputSystem"], "autoReferenced": true }

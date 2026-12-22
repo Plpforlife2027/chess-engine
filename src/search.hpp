@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <vector>
@@ -22,6 +23,8 @@ struct SearchLimits {
     /// Off means trying everything: nothing is skipped or remembered. Only the
     /// tests do that, to prove that the shortcuts never change the answer.
     bool shortcuts = true;
+    /// Another thread can set this to end the search early, as if time ran out.
+    const std::atomic<bool>* stop = nullptr;
 };
 
 struct SearchResult {

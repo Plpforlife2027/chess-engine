@@ -1,3 +1,20 @@
 build/
 .vs/
 .vscode/
+
+# Unity
+unity/[Ll]ibrary/
+unity/[Tt]emp/
+unity/[Oo]bj/
+unity/[Ll]ogs/
+unity/[Bb]uild/
+unity/[Uu]ser[Ss]ettings/
+unity/*.csproj
+unity/*.sln
+unity/*.slnx
+unity/TestResults*.xml
+# Built from src/ by CMake. (Its .meta file, with Unity's settings, is kept.)
+unity/Assets/Plugins/chess_plugin.dll
+# Asset Store files may be used in the game, but not shared in a public repo.
+unity/Assets/BrokenVector*
+unity/Assets/ThirdParty*

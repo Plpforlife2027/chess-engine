@@ -2,27 +2,13 @@
 
 [![Tests](https://github.com/Plpforlife2027/chess-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/Plpforlife2027/chess-engine/actions/workflows/tests.yml)
 
-A chess AI written from scratch in C++20, with no libraries. You will be able
-to play against it in 3D in Unity.
+A chess AI written from scratch in C++20, with no libraries, and a 3D game in
+Unity to play against it.
 
-> **Status:** part 3 of 5. You can play against it in the terminal, and it looks
-> about 10 half-moves ahead. Next is playing in 3D.
+![The game in Unity: a chessboard in the middle of a game, and a panel showing what the AI is thinking](docs/game.png)
 
-```
-I play d8h4  (I see checkmate in 1; looked 2 deep, 0.0 million positions)
-
-8  r . b . k b n r
-7  p p p p . p p p
-6  . . n . . . . .
-5  . . . . p . . .
-4  . . . . . . P q
-3  P . . . . P . .
-2  . P P P P . . P
-1  R N B Q K B N R
-   a b c d e f g h
-
-Checkmate. I win!
-```
+> **Status:** part 4 of 5. The AI and the game are playable. Next are matches
+> against other engines, to measure how strong it is.
 
 ## How it thinks
 
@@ -151,6 +137,33 @@ answer is yes (*principal variation search*).
 
 At 8 deep, the table saves 72% of the positions and the better order 45%.
 
+## The game
+
+The rules and the AI are all C++. Unity only shows the board and passes on clicks.
+
+- **C++ as a plugin.** [`plugin.h`](src/plugin.h) offers the engine as 13 plain C
+  functions in one DLL, and [`ChessEngine.cs`](unity/Assets/Scripts/ChessEngine.cs)
+  calls them from C#. No C++ exception may cross that border, because it would
+  crash the game. The plugin's tests are written in C, to prove that nothing
+  else is needed.
+- **The game never freezes.** The AI thinks on another thread. A new game, taking
+  a move back or quitting stops it first, almost at once, and its memory is
+  never touched while it thinks.
+- **The board only compares.** After every change, the game compares the board it
+  shows with the engine's ([`BoardChanges.cs`](unity/Assets/Scripts/BoardChanges.cs))
+  and slides whatever moved. So castling, en passant, promotion and taking moves
+  back need no code of their own there.
+- **Pieces made in code.** They're outlines spun around like on a lathe
+  ([`PieceMeshes.cs`](unity/Assets/Scripts/PieceMeshes.cs)), and so is the knock when
+  one lands. There are no downloaded models or sounds.
+- **Tests.** 35 run in Unity. The built game can also play by itself: it clicked
+  through castling and normal moves for both sides with a pretend mouse, ignored
+  an illegal move, and played two whole games to checkmate.
+
+To play, build the C++ first (below), which also copies the plugin into the Unity
+project. Then open `unity` in Unity 6000.3 and press Play in `Assets/Scenes/Main`,
+or make a Windows build with **Chess > Build Windows Game**.
+
 ## Build and run
 
 Needs a C++20 compiler and CMake. Every push is built and tested with GCC
@@ -181,5 +194,5 @@ usual one-line notation.
 - [x] Part 1: board and legal moves, checked against published counts
 - [x] Part 2: the AI: looking ahead and judging positions
 - [x] Part 3: making it fast, with before and after measurements
-- [ ] Part 4: play against it in 3D, in Unity
+- [x] Part 4: play against it in 3D, in Unity
 - [ ] Part 5: matches against other engines to measure its strength
