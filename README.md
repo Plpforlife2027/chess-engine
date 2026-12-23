@@ -5,7 +5,11 @@
 A chess AI written from scratch in C++20, with no libraries, and a 3D game in
 Unity to play against it.
 
-![The game in Unity: a chessboard in the middle of a game, and a panel showing what the AI is thinking](docs/game.png)
+![The game in Unity: the AI gives up its bishop and then its queen, and checkmates with a rook](docs/gameplay.webp)
+
+*The AI plays White, on Medium, in a position from Paul Morphy's famous "Opera
+Game" of 1858. It finds his queen sacrifice and the checkmate by itself. A script
+clicks Black's moves, the same ones as in 1858.*
 
 **Strength: about 2040** on the scale of the CCRL Blitz computer rating list,
 measured in 300 games against five rated engines ([how](#how-strong-is-it)).
