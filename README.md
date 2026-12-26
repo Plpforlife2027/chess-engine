@@ -5,6 +5,8 @@
 A chess AI written from scratch in C++20, with no libraries, and a 3D game in
 Unity to play against it.
 
+**[Download the game for Windows](https://github.com/Plpforlife2027/chess-engine/releases/latest)**, unzip it and open `Chess.exe`.
+
 ![The game in Unity: the AI gives up its bishop and then its queen, and checkmates with a rook](docs/gameplay.webp)
 
 *The AI plays White, on Medium, in a position from Paul Morphy's famous "Opera
@@ -213,7 +215,7 @@ The rules and the AI are all C++. Unity only shows the board and passes on click
   through castling and normal moves for both sides with a pretend mouse, ignored
   an illegal move, and played two whole games to checkmate.
 
-To play, build the C++ first (below), which also copies the plugin into the Unity
+To play, [download it](https://github.com/Plpforlife2027/chess-engine/releases/latest). To build it yourself, build the C++ first (below), which also copies the plugin into the Unity
 project. Then open `unity` in Unity 6000.3 and press Play in `Assets/Scenes/Main`,
 or make a Windows build with **Chess > Build Windows Game**.
 
